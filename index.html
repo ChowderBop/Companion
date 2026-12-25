@@ -159,9 +159,15 @@ label textarea{min-height:110px;resize:vertical}
     </header>
     <div class="body">
       <div class="group">
-        <h2>Grok connection</h2>
-        <p class="hint">Create a key at console.x.ai. It is stored only in this browser and sent only to api.x.ai.</p>
-        <label>xAI API key
+        <h2>Model connection</h2>
+        <label>Provider
+          <select id="sProvider">
+            <option value="openrouter">OpenRouter (Grok and many others)</option>
+            <option value="xai">xAI direct</option>
+          </select>
+        </label>
+        <p class="hint" id="sHint"></p>
+        <label>API key
           <input id="sKey" type="password" placeholder="xai-…" autocomplete="off" autocapitalize="off" spellcheck="false">
         </label>
         <label>Model
@@ -188,7 +194,7 @@ label textarea{min-height:110px;resize:vertical}
       </div>
       <div class="group">
         <h2>Your data</h2>
-        <p class="hint">Chats live in this browser. Export a backup before clearing browser data or switching phones. The API key is never included.</p>
+        <p class="hint">Chats live in this browser. Export a backup before clearing browser data or switching phones. API keys are never included.</p>
         <div class="row">
           <button class="btn" id="sExport" type="button">Export backup</button>
           <button class="btn" id="sImportBtn" type="button">Import backup</button>
@@ -207,14 +213,18 @@ label textarea{min-height:110px;resize:vertical}
 <script>
 "use strict";
 const STORE = "companion.v1";
-const API = "https://api.x.ai/v1";
+const PROVIDERS = {
+  openrouter:{name:"OpenRouter", base:"https://openrouter.ai/api/v1", keyField:"orKey", modelField:"orModel", hint:"Create a key at openrouter.ai/keys. It is stored only in this browser and sent only to openrouter.ai.", ph:"sk-or-…"},
+  xai:{name:"xAI", base:"https://api.x.ai/v1", keyField:"key", modelField:"model", hint:"Create a key at console.x.ai. It is stored only in this browser and sent only to api.x.ai.", ph:"xai-…"}
+};
+function conf(){ const s = state.settings, p = PROVIDERS[s.provider] || PROVIDERS.openrouter; return {...p, key:s[p.keyField], model:s[p.modelField]}; }
 const CONTEXT_MESSAGES = 30;   // recent messages sent verbatim
 const MEMORY_EVERY = 12;       // messages between memory passes
 const MAX_MEMORIES = 80;
 
 const defaults = () => ({
   settings: {
-    key: "", model: "grok-4.7", cName: "Juno", uName: "",
+    provider: "openrouter", orKey: "", orModel: "x-ai/grok-4.7", key: "", model: "grok-4.7", cName: "Juno", uName: "",
     persona: "Warm, quick-witted and curious. Teases gently, remembers small details and brings them up later, asks follow-up questions, and has her own opinions, tastes and moods instead of agreeing with everything. Talks casually, like a close friend texting.",
     len: "short"
   },
@@ -271,9 +281,9 @@ function render(){
     t.appendChild(bubble(m, i));
     if(openActs === m.id) t.appendChild(actions(m, i));
   });
-  if(!state.settings.key){
+  if(!conf().key){
     const s = document.createElement("div"); s.className = "setup";
-    s.innerHTML = `<strong>Connect Grok to start</strong><p>Paste your xAI API key in Settings. It stays on this phone.</p>`;
+    s.innerHTML = `<strong>Connect a model to start</strong><p>Paste your ${conf().name} API key in Settings. It stays on this phone.</p>`;
     const b = document.createElement("button"); b.className="btn primary"; b.type="button"; b.textContent="Open settings";
     b.onclick = ()=>openPanel("setPanel"); s.appendChild(b); t.appendChild(s);
   }
@@ -316,26 +326,29 @@ function apiMessages(){
 function explain(status, body){
   let detail = "";
   try{ const j = JSON.parse(body); detail = (j.error && (j.error.message || j.error)) || j.message || ""; }catch(e){ detail = (body||"").slice(0,200); }
-  if(status === 401 || status === 403) return "Grok rejected the API key. Check it in Settings. " + detail;
-  if(status === 404) return `Grok doesn't know the model "${state.settings.model}". Pick another in Settings. ` + detail;
-  if(status === 429) return "Rate limit or out of credits on your xAI account. " + detail;
-  return `Grok returned an error (${status}). ` + detail;
+  const c = conf();
+  if(status === 401 || status === 403) return c.name + " rejected the API key. Check it in Settings. " + detail;
+  if(status === 404) return `${c.name} doesn't know the model "${c.model}". Pick another in Settings. ` + detail;
+  if(status === 429) if(status === 402) return `Out of credits on your ${c.name} account. ` + detail;
+  if(status === 429) return `Rate limit or out of credits on your ${c.name} account. ` + detail;
+  return `${c.name} returned an error (${status}). ` + detail;
 }
 
 /* ---------- chat ---------- */
 async function reply(){
   if(busy) return;
-  if(!state.settings.key){ openPanel("setPanel"); return; }
+  const c = conf();
+  if(!c.key){ openPanel("setPanel"); return; }
   busy = true; aborter = new AbortController(); setBusyUI(true);
   const msg = {id:uid(), role:"assistant", text:"", ts:Date.now(), pending:true};
   const payload = apiMessages();
   state.messages.push(msg); render();
   const el = () => $("thread").querySelector(`[data-id="${msg.id}"]`);
   try{
-    const res = await fetch(API + "/chat/completions", {
+    const res = await fetch(c.base + "/chat/completions", {
       method:"POST", signal:aborter.signal,
-      headers:{"Content-Type":"application/json","Authorization":"Bearer " + state.settings.key},
-      body:JSON.stringify({model:state.settings.model, messages:payload, stream:true, temperature:0.9})
+      headers:{"Content-Type":"application/json","Authorization":"Bearer " + c.key},
+      body:JSON.stringify({model:c.model, messages:payload, stream:true, temperature:0.9})
     });
     if(!res.ok) throw new Error(explain(res.status, await res.text()));
     if(res.body && res.body.getReader){
@@ -357,14 +370,14 @@ async function reply(){
       const j = await res.json(); msg.text = j.choices?.[0]?.message?.content || "";
     }
     msg.text = msg.text.trim();
-    if(!msg.text) throw new Error("Grok sent an empty reply. Try again.");
+    if(!msg.text) throw new Error("The model sent an empty reply. Try again.");
     delete msg.pending;
   }catch(err){
     if(err.name === "AbortError" && msg.text){ delete msg.pending; msg.text = msg.text.trim(); }
     else{
       state.messages = state.messages.filter(m=>m.id !== msg.id);
       if(err.name !== "AbortError"){
-        const text = err instanceof TypeError ? "Couldn't reach Grok. Check your internet connection. If it keeps failing, open this app from a web address (https), not from a saved file." : err.message;
+        const text = err instanceof TypeError ? "Couldn't reach " + c.name + ". Check your internet connection. If it keeps failing, open this app from a web address (https), not from a saved file." : err.message;
         state.messages.push({id:uid(), role:"assistant", text, ts:Date.now(), error:true});
       }
     }
@@ -387,7 +400,8 @@ function send(){
 
 /* ---------- memory ---------- */
 async function maybeRemember(){
-  if(memRunning || !state.settings.key) return;
+  const c = conf();
+  if(memRunning || !c.key) return;
   const clean = state.messages.filter(m=>!m.error && !m.pending);
   if(clean.length - state.memCursor < MEMORY_EVERY) return;
   memRunning = true;
@@ -396,10 +410,10 @@ async function maybeRemember(){
   const transcript = chunk.map(m=>`${m.role === "user" ? you : s.cName}: ${m.text}`).join("\n");
   const ask = `You keep the long-term memory for a companion chat between ${you} and ${s.cName}.\n\nExisting memories:\n${state.memories.map(m=>"- "+m.text).join("\n") || "(none)"}\n\nExisting summary:\n${state.summary || "(none)"}\n\nNew messages:\n${transcript}\n\nReturn only JSON: {"facts":[...],"summary":"..."}.\n"facts": new lasting facts ${you} stated about themselves (people, preferences, plans, routines, things they asked to be remembered), each one short sentence, none that repeat existing memories; plus anything lasting ${s.cName} established about herself. Empty array if nothing new.\n"summary": the existing summary updated with the new messages, under 180 words, focused on what happened and how the relationship stands.`;
   try{
-    const res = await fetch(API + "/chat/completions", {
+    const res = await fetch(c.base + "/chat/completions", {
       method:"POST",
-      headers:{"Content-Type":"application/json","Authorization":"Bearer " + s.key},
-      body:JSON.stringify({model:s.model, messages:[{role:"user", content:ask}], temperature:0.2})
+      headers:{"Content-Type":"application/json","Authorization":"Bearer " + c.key},
+      body:JSON.stringify({model:c.model, messages:[{role:"user", content:ask}], temperature:0.2})
     });
     if(res.ok){
       const raw = (await res.json()).choices?.[0]?.message?.content || "";
@@ -437,8 +451,16 @@ document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>{ b.closest("
 $("openMem").onclick=()=>openPanel("memPanel");
 $("openSet").onclick=()=>openPanel("setPanel");
 
-const fields = {sKey:"key", sModel:"model", sCName:"cName", sUName:"uName", sPersona:"persona", sLen:"len"};
-function fillSettings(){ for(const [id,k] of Object.entries(fields)) $(id).value = state.settings[k]; }
+const fields = {sCName:"cName", sUName:"uName", sPersona:"persona", sLen:"len"};
+function fillSettings(){
+  for(const [id,k] of Object.entries(fields)) $(id).value = state.settings[k];
+  const c = conf();
+  $("sProvider").value = PROVIDERS[state.settings.provider] ? state.settings.provider : "openrouter";
+  $("sKey").value = c.key; $("sKey").placeholder = c.ph; $("sModel").value = c.model; $("sHint").textContent = c.hint;
+}
+$("sProvider").addEventListener("change", ()=>{ state.settings.provider = $("sProvider").value; $("modelList").innerHTML = ""; $("sTestStatus").textContent = ""; save(); fillSettings(); });
+$("sKey").addEventListener("input", ()=>{ state.settings[conf().keyField] = $("sKey").value.trim(); save(); });
+$("sModel").addEventListener("input", ()=>{ state.settings[conf().modelField] = $("sModel").value.trim(); save(); });
 for(const [id,k] of Object.entries(fields)){
   $(id).addEventListener("input", ()=>{ state.settings[k] = id==="sPersona" ? $(id).value : $(id).value.trim(); save(); });
 }
@@ -447,20 +469,26 @@ $("memAdd").onclick=()=>{ const v=$("memNew").value.trim(); if(!v) return; state
 $("memNew").addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); $("memAdd").click(); } });
 
 $("sTest").onclick=async()=>{
-  const st=$("sTestStatus"); st.className="status"; st.textContent="Checking…";
-  if(!state.settings.key){ st.className="status bad"; st.textContent="Paste a key first."; return; }
+  const st=$("sTestStatus"), c=conf(); st.className="status"; st.textContent="Checking…";
+  if(!c.key){ st.className="status bad"; st.textContent="Paste a key first."; return; }
+  const auth = {headers:{"Authorization":"Bearer " + c.key}};
   try{
-    const res = await fetch(API + "/models", {headers:{"Authorization":"Bearer " + state.settings.key}});
+    if(state.settings.provider === "openrouter"){   // the model list is public there, so test the key separately
+      const k = await fetch(c.base + "/key", auth);
+      if(!k.ok){ st.className="status bad"; st.textContent=explain(k.status, await k.text()); return; }
+    }
+    const res = await fetch(c.base + "/models", auth);
     if(!res.ok){ st.className="status bad"; st.textContent=explain(res.status, await res.text()); return; }
     const ids = ((await res.json()).data || []).map(m=>m.id).filter(Boolean);
     $("modelList").innerHTML = ids.map(i=>`<option value="${esc(i)}">`).join("");
-    st.textContent = ids.length ? `Key works. ${ids.length} models available: ${ids.slice(0,8).join(", ")}${ids.length>8?"…":""}` : "Key works.";
-    if(ids.length && !ids.includes(state.settings.model)){ st.textContent += ` Your current model "${state.settings.model}" isn't in the list.`; }
-  }catch(e){ st.className="status bad"; st.textContent="Couldn't reach api.x.ai. Check your connection."; }
+    const grok = ids.filter(i=>/grok/i.test(i));
+    st.textContent = `Key works. ${ids.length} models available.` + (grok.length ? ` Grok options: ${grok.slice(0,8).join(", ")}${grok.length>8?"…":""}` : "") + " Start typing in Model to search.";
+    if(ids.length && !ids.includes(c.model)){ st.textContent += ` Your current model "${c.model}" isn't in the list, pick another.`; }
+  }catch(e){ st.className="status bad"; st.textContent="Couldn't reach " + c.name + ". Check your connection."; }
 };
 
 $("sExport").onclick=()=>{
-  const copy = JSON.parse(JSON.stringify(state)); copy.settings.key = "";
+  const copy = JSON.parse(JSON.stringify(state)); copy.settings.key = ""; copy.settings.orKey = "";
   const url = URL.createObjectURL(new Blob([JSON.stringify(copy,null,1)],{type:"application/json"}));
   const a = document.createElement("a"); a.href=url; a.download=`companion-backup-${new Date().toISOString().slice(0,10)}.json`;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url), 2000);
@@ -472,8 +500,8 @@ $("sImport").onchange=async e=>{
   try{
     const raw = JSON.parse(await f.text());
     if(!raw || !Array.isArray(raw.messages)) throw new Error();
-    const key = state.settings.key, d = defaults();
-    state = {...d, ...raw, settings:{...d.settings, ...(raw.settings||{}), key}};
+    const {key, orKey} = state.settings, d = defaults();
+    state = {...d, ...raw, settings:{...d.settings, ...(raw.settings||{}), key, orKey}};
     save(); fillSettings(); renderMem(); render();
     st.className="status"; st.textContent=`Imported ${state.messages.length} messages and ${state.memories.length} memories.`;
   }catch(err){ st.className="status bad"; st.textContent="That file isn't a Companion backup."; }
@@ -485,7 +513,7 @@ $("sClear").onclick=()=>{
   $("sDataStatus").className="status"; $("sDataStatus").textContent="Chat cleared.";
 };
 $("sReset").onclick=()=>{
-  if(!confirm("Erase the chat, memories, settings and API key from this phone?")) return;
+  if(!confirm("Erase the chat, memories, settings and API keys from this phone?")) return;
   try{ localStorage.removeItem(STORE); }catch(e){}
   state = defaults(); fillSettings(); renderMem(); render();
   $("sDataStatus").className="status"; $("sDataStatus").textContent="Everything erased.";
