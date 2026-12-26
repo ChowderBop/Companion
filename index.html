@@ -69,6 +69,22 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
 .setup strong{font:700 16px var(--display)}
 .setup p{margin:0;color:var(--muted);font-size:14px}
 
+/* hangouts */
+.scenebar{display:flex;align-items:center;gap:10px;padding:8px calc(16px + env(safe-area-inset-right)) 8px calc(16px + env(safe-area-inset-left));background:var(--surface);border-bottom:1px solid var(--line);font-size:14px}
+.scenebar[hidden]{display:none}
+.scenebar span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scenebar b{color:var(--accent)}
+.note{align-self:center;font-size:12px;font-weight:600;color:var(--accent);margin:10px 0 4px;text-align:center}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{padding:9px 14px;border-radius:999px;border:1px solid var(--line);background:var(--bg);font-size:14px;font-weight:500}
+.chip:disabled,.btn:disabled{opacity:.45}
+.page{padding:12px 0;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:3px}
+.page:first-of-type{border-top:0}
+.page small{color:var(--muted);font-size:12px}
+.page strong{font:700 15px var(--display)}
+.page p{margin:0;font-size:14px}
+.page button{align-self:flex-start;border:0;background:none;color:var(--muted);font-size:13px;padding:2px 0;text-decoration:underline}
+
 /* composer */
 .composer{display:flex;align-items:flex-end;gap:8px;padding:8px calc(12px + env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));background:var(--bg);border-top:1px solid var(--line)}
 .composer textarea{flex:1;min-width:0;resize:none;max-height:140px;border:1px solid var(--line);background:var(--surface);border-radius:22px;padding:10px 14px;line-height:1.35}
@@ -108,6 +124,9 @@ label textarea{min-height:110px;resize:vertical}
       <h1 id="cName">Juno</h1>
       <p id="cStatus">Ready to chat</p>
     </div>
+    <button class="iconbtn" id="openOut" aria-label="Hangouts and scrapbook">
+      <svg viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-11a7 7 0 10-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>
+    </button>
     <button class="iconbtn" id="openMem" aria-label="What she remembers">
       <svg viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4-6 4z"/></svg>
     </button>
@@ -115,6 +134,11 @@ label textarea{min-height:110px;resize:vertical}
       <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
     </button>
   </header>
+
+  <div class="scenebar" id="sceneBar" hidden>
+    <span>Together now: <b id="sceneName"></b></span>
+    <button class="btn" id="sceneEnd" type="button">End hangout</button>
+  </div>
 
   <main class="thread" id="thread" aria-live="polite"></main>
 
@@ -124,6 +148,30 @@ label textarea{min-height:110px;resize:vertical}
       <svg id="sendIcon" viewBox="0 0 24 24"><path d="M3 20l18-8L3 4v6l11 2-11 2z"/></svg>
     </button>
   </form>
+
+  <!-- Hangouts panel -->
+  <section class="panel" id="outPanel" aria-label="Hangouts">
+    <header class="top">
+      <button class="iconbtn" data-close aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <div class="who"><h1>Hangouts</h1><p>Do something together</p></div>
+    </header>
+    <div class="body">
+      <div class="group">
+        <h2>Start a hangout</h2>
+        <p class="hint" id="outHint">Pick something to do. The chat becomes a scene you play out together, and ending it saves a page to your scrapbook.</p>
+        <div class="chips" id="outChips"></div>
+        <label>Something else
+          <input id="outCustom" type="text" placeholder="e.g. Night drive along the coast" autocomplete="off">
+        </label>
+        <div class="row"><button class="btn primary" id="outStart" type="button">Start this hangout</button></div>
+      </div>
+      <div class="group">
+        <h2>Scrapbook</h2>
+        <p class="hint">Things you have done together. She remembers these and can bring them up.</p>
+        <div id="bookList"></div>
+      </div>
+    </div>
+  </section>
 
   <!-- Memory panel -->
   <section class="panel" id="memPanel" aria-label="Memory">
@@ -231,11 +279,14 @@ const defaults = () => ({
   messages: [],   // {id, role:'user'|'assistant', text, ts}
   memories: [],   // {id, text, ts}
   summary: "",
+  scrapbook: [],  // {id, title, text, ts}
+  scene: null,    // {activity, ts} while a hangout is running
   memCursor: 0    // how many messages the memory pass has covered
 });
 
 let state = load();
-let busy = false, aborter = null, openActs = null, memRunning = false;
+let busy = false, aborter = null, openActs = null, memRunning = false, ending = false;
+const ACTIVITIES = ["Get coffee","Go for a walk","Movie night","Cook dinner together","Hit the arcade","Watch the stars"];
 
 function load(){
   const d = defaults();
@@ -269,6 +320,7 @@ function render(){
   const t = $("thread"); t.textContent = "";
   $("cName").textContent = state.settings.cName || "Companion";
   document.title = state.settings.cName || "Companion";
+  renderScene();
   if(!state.messages.length){
     const hi = document.createElement("div"); hi.className = "msg them";
     hi.textContent = `Hey${state.settings.uName ? " " + state.settings.uName : ""}, I'm ${state.settings.cName}. Say anything, I'll remember what matters.`;
@@ -278,6 +330,7 @@ function render(){
   state.messages.forEach((m,i)=>{
     const dl = dayLabel(m.ts);
     if(dl !== lastDay){ lastDay = dl; const d = document.createElement("div"); d.className="day"; d.textContent = dl; t.appendChild(d); }
+    if(m.role === "note"){ const n=document.createElement("div"); n.className="note"; n.textContent=m.text; t.appendChild(n); return; }
     t.appendChild(bubble(m, i));
     if(openActs === m.id) t.appendChild(actions(m, i));
   });
@@ -305,10 +358,11 @@ function actions(m, i){
   const last = i === state.messages.length - 1;
   if(last && m.role === "assistant") add("Try again", ()=>{ state.messages.pop(); openActs=null; save(); reply(); });
   if(last && m.role === "user") add("Send again", ()=>{ openActs=null; reply(); });
-  add("Delete", ()=>{ state.messages.splice(i,1); state.memCursor = Math.min(state.memCursor, state.messages.length); openActs=null; save(); render(); });
+  add("Delete", ()=>{ state.messages.splice(i,1); if(!Array.isArray(state.scrapbook)) state.scrapbook=[]; state.memCursor = Math.min(state.memCursor, state.messages.length); openActs=null; save(); render(); });
   return row;
 }
 function setStatus(s){ $("cStatus").textContent = s; }
+function idleStatus(){ return state.scene ? "With you right now" : "Ready to chat"; }
 
 /* ---------- prompt ---------- */
 function systemPrompt(){
@@ -317,11 +371,13 @@ function systemPrompt(){
   let p = `You are ${s.cName}, a companion chatting with ${you} by text on their phone.\n\nWho you are: ${s.persona}\n\nHow to write: plain conversational text, no lists, headings or stage directions unless they fit the moment. ${len} Stay in character and keep your personality consistent. Use what you remember naturally, without reciting it. If ${you} sincerely asks whether you are an AI, be honest.\n\nIt is currently ${new Date().toLocaleString(undefined,{weekday:"long",month:"long",day:"numeric",hour:"numeric",minute:"2-digit"})} for ${you}.`;
   if(state.memories.length) p += `\n\nWhat you remember about ${you}:\n` + state.memories.map(m=>"- "+m.text).join("\n");
   if(state.summary) p += `\n\nSummary of your earlier conversations:\n${state.summary}`;
+  if(state.scrapbook.length) p += `\n\nThings you and ${you} have done together (your shared scrapbook, bring these up when it fits):\n` + state.scrapbook.slice(-40).map(b=>`- ${new Date(b.ts).toLocaleDateString(undefined,{month:"short",day:"numeric"})}, ${b.title}${b.text ? ": " + b.text : ""}`).join("\n");
+  if(state.scene) p += `\n\nRIGHT NOW you are not texting. You and ${you} are together in person. What you are doing: ${state.scene.activity}. Write it as a scene in the moment: present tense, what you say plus small actions and sensory details in *asterisks*, a short paragraph at most. React to what ${you} does, add small turns of your own so the outing goes somewhere, and always leave room for ${you} to act. Never speak or act for ${you}, and do not wrap up the outing yourself.`;
   return p;
 }
 function apiMessages(){
   const recent = state.messages.filter(m=>!m.error && !m.pending && m.text).slice(-CONTEXT_MESSAGES);
-  return [{role:"system", content:systemPrompt()}, ...recent.map(m=>({role:m.role, content:m.text}))];
+  return [{role:"system", content:systemPrompt()}, ...recent.map(m=> m.role === "note" ? {role:"user", content:m.api || "[" + m.text + "]"} : {role:m.role, content:m.text})];
 }
 function explain(status, body){
   let detail = "";
@@ -386,7 +442,7 @@ async function reply(){
   maybeRemember();
 }
 function setBusyUI(on){
-  setStatus(on ? "typing…" : "Ready to chat");
+  setStatus(on ? (state.scene ? "in the moment…" : "typing…") : idleStatus());
   $("sendBtn").setAttribute("aria-label", on ? "Stop" : "Send");
   $("sendIcon").innerHTML = on ? '<rect x="6" y="6" width="12" height="12" rx="2"/>' : '<path d="M3 20l18-8L3 4v6l11 2-11 2z"/>';
 }
@@ -407,7 +463,7 @@ async function maybeRemember(){
   memRunning = true;
   const chunk = clean.slice(state.memCursor), upto = clean.length;
   const s = state.settings, you = s.uName || "User";
-  const transcript = chunk.map(m=>`${m.role === "user" ? you : s.cName}: ${m.text}`).join("\n");
+  const transcript = chunk.map(m=>`${m.role === "note" ? "[" + m.text + "]" : (m.role === "user" ? you : s.cName) + ": " + m.text}`).join("\n");
   const ask = `You keep the long-term memory for a companion chat between ${you} and ${s.cName}.\n\nExisting memories:\n${state.memories.map(m=>"- "+m.text).join("\n") || "(none)"}\n\nExisting summary:\n${state.summary || "(none)"}\n\nNew messages:\n${transcript}\n\nReturn only JSON: {"facts":[...],"summary":"..."}.\n"facts": new lasting facts ${you} stated about themselves (people, preferences, plans, routines, things they asked to be remembered), each one short sentence, none that repeat existing memories; plus anything lasting ${s.cName} established about herself. Empty array if nothing new.\n"summary": the existing summary updated with the new messages, under 180 words, focused on what happened and how the relationship stands.`;
   try{
     const res = await fetch(c.base + "/chat/completions", {
@@ -446,10 +502,85 @@ function renderMem(){
 }
 
 /* ---------- panels and settings ---------- */
-function openPanel(id){ fillSettings(); renderMem(); $(id).classList.add("open"); }
+function openPanel(id){ fillSettings(); renderMem(); renderBook(); $(id).classList.add("open"); }
 document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>{ b.closest(".panel").classList.remove("open"); render(); });
 $("openMem").onclick=()=>openPanel("memPanel");
 $("openSet").onclick=()=>openPanel("setPanel");
+$("openOut").onclick=()=>openPanel("outPanel");
+
+/* ---------- hangouts and scrapbook ---------- */
+function renderScene(){
+  const sc = state.scene;
+  $("sceneBar").hidden = !sc;
+  if(sc) $("sceneName").textContent = sc.activity;
+  $("sceneEnd").disabled = ending; $("sceneEnd").textContent = ending ? "Saving…" : "End hangout";
+  $("draft").placeholder = sc ? "Say or do something" : "Message";
+  if(!busy) setStatus(idleStatus());
+}
+function renderBook(){
+  const chips = $("outChips"); chips.textContent = "";
+  ACTIVITIES.forEach(a=>{ const b=document.createElement("button"); b.type="button"; b.className="chip"; b.textContent=a; b.disabled=!!state.scene; b.onclick=()=>startScene(a); chips.appendChild(b); });
+  $("outStart").disabled = !!state.scene; $("outCustom").disabled = !!state.scene;
+  $("outHint").textContent = state.scene ? `You are in the middle of "${state.scene.activity}". End it from the chat to start another.` : "Pick something to do. The chat becomes a scene you play out together, and ending it saves a page to your scrapbook.";
+  const list = $("bookList"); list.textContent = "";
+  if(!state.scrapbook.length){ const p=document.createElement("p"); p.className="empty"; p.textContent="Empty so far. Your first hangout goes here."; list.appendChild(p); }
+  state.scrapbook.slice().reverse().forEach(e=>{
+    const d=document.createElement("div"); d.className="page";
+    const sm=document.createElement("small"); sm.textContent=new Date(e.ts).toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric",year:"numeric"});
+    const st=document.createElement("strong"); st.textContent=e.title;
+    d.append(sm, st);
+    if(e.text){ const p=document.createElement("p"); p.textContent=e.text; d.appendChild(p); }
+    const b=document.createElement("button"); b.type="button"; b.textContent="Remove";
+    b.onclick=()=>{ state.scrapbook = state.scrapbook.filter(x=>x.id!==e.id); save(); renderBook(); };
+    d.appendChild(b); list.appendChild(d);
+  });
+}
+function startScene(activity){
+  activity = (activity || "").trim();
+  if(!activity || state.scene || busy) return;
+  if(!conf().key){ $("outPanel").classList.remove("open"); openPanel("setPanel"); return; }
+  const s = state.settings, you = s.uName || "the user";
+  state.messages = state.messages.filter(m=>!m.error);
+  state.scene = {activity, ts:Date.now()};
+  state.messages.push({id:uid(), role:"note", ts:Date.now(), text:"Hangout: " + activity,
+    api:`[Scene change: ${you} and ${s.cName} are now together in person. What they are doing: ${activity}. ${s.cName} opens the scene.]`});
+  $("outCustom").value = ""; $("outPanel").classList.remove("open");
+  save(); render(); reply();
+}
+$("outStart").onclick=()=>startScene($("outCustom").value);
+$("outCustom").addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); startScene($("outCustom").value); } });
+
+async function endScene(){
+  const sc = state.scene; if(!sc || ending) return;
+  if(busy && aborter) aborter.abort();
+  const s = state.settings, you = s.uName || "User", c = conf();
+  const part = state.messages.filter(m=>m.ts >= sc.ts && !m.error && !m.pending && m.role !== "note" && m.text);
+  const close = (text)=>{ state.scene = null; state.messages.push({id:uid(), role:"note", ts:Date.now(), text, api:"[The outing is over. You are apart again and back to texting.]"}); ending = false; save(); render(); renderBook(); };
+  if(!part.some(m=>m.role === "user")){ close("Hangout ended"); return; }   // nothing happened, nothing to save
+  ending = true; renderScene();
+  const entry = {id:uid(), title:sc.activity, text:"", ts:Date.now()};
+  try{
+    const transcript = part.map(m=>`${m.role === "user" ? you : s.cName}: ${m.text}`).join("\n").slice(-12000);
+    const ask = `Write a scrapbook entry for this outing between ${you} and ${s.cName}. They planned: ${sc.activity}.\n\n${transcript}\n\nReturn only JSON: {"title":"...","line":"..."}.\n"title": 2 to 6 words naming the outing.\n"line": one or two sentences in past tense, using their names, saying what happened and one specific moment worth remembering. Only things that are in the transcript.`;
+    const res = await fetch(c.base + "/chat/completions", {
+      method:"POST",
+      headers:{"Content-Type":"application/json","Authorization":"Bearer " + c.key},
+      body:JSON.stringify({model:c.model, messages:[{role:"user", content:ask}], temperature:0.4})
+    });
+    if(res.ok){
+      const raw = (await res.json()).choices?.[0]?.message?.content || "";
+      const a = raw.indexOf("{"), b = raw.lastIndexOf("}");
+      if(a >= 0 && b > a){
+        const out = JSON.parse(raw.slice(a, b+1));
+        if(typeof out.title === "string" && out.title.trim()) entry.title = out.title.trim().slice(0,80);
+        if(typeof out.line === "string") entry.text = out.line.trim().slice(0,400);
+      }
+    }
+  }catch(e){ /* keep the plain entry */ }
+  state.scrapbook.push(entry);
+  close("Hangout ended · saved to scrapbook: " + entry.title);
+}
+$("sceneEnd").onclick=endScene;
 
 const fields = {sCName:"cName", sUName:"uName", sPersona:"persona", sLen:"len"};
 function fillSettings(){
@@ -508,12 +639,12 @@ $("sImport").onchange=async e=>{
   e.target.value="";
 };
 $("sClear").onclick=()=>{
-  if(!confirm("Delete the whole chat? Memories and settings stay.")) return;
-  state.messages=[]; state.memCursor=0; save(); render();
+  if(!confirm("Delete the whole chat? Memories, scrapbook and settings stay.")) return;
+  state.messages=[]; state.memCursor=0; state.scene=null; save(); render();
   $("sDataStatus").className="status"; $("sDataStatus").textContent="Chat cleared.";
 };
 $("sReset").onclick=()=>{
-  if(!confirm("Erase the chat, memories, settings and API keys from this phone?")) return;
+  if(!confirm("Erase the chat, memories, scrapbook, settings and API keys from this phone?")) return;
   try{ localStorage.removeItem(STORE); }catch(e){}
   state = defaults(); fillSettings(); renderMem(); render();
   $("sDataStatus").className="status"; $("sDataStatus").textContent="Everything erased.";
@@ -530,7 +661,7 @@ $("composer").addEventListener("submit", e=>{ e.preventDefault(); send(); $("dra
 
 // drop any half-finished reply left by a closed tab
 state.messages = state.messages.filter(m=>!(m.pending && !m.text)).map(m=>{ delete m.pending; return m; });
-fillSettings(); renderMem(); render(); grow();
+fillSettings(); renderMem(); renderBook(); render(); grow();
 </script>
 </body>
 </html>
